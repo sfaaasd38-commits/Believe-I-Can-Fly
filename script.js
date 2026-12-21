@@ -51,21 +51,31 @@ document.querySelectorAll('a[href^="#"]').forEach((link) => {
   });
 });
 
-// Interactive demo map: place the origin and destination pins, then draw a route.
+// Real map pin planner: locations use latitude/longitude on OpenStreetMap.
 const pinMap = document.querySelector('#pin-map');
 if (pinMap) {
   let activePin = 'origin';
   const pins = { origin: null, destination: null };
+  const map = L.map(pinMap, { scrollWheelZoom: false }).setView([13.7367, 100.5231], 13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
+  }).addTo(map);
+  const markerLayers = { origin: null, destination: null };
+  let routeLayer = null;
   const modeButtons = [...document.querySelectorAll('.pin-mode')];
-  const markers = {
-    origin: document.querySelector('#origin-marker'),
-    destination: document.querySelector('#destination-marker'),
-  };
   const status = document.querySelector('#pin-status');
   const coordinateReadout = document.querySelector('#pin-coordinates');
-  const routeSummary = document.querySelector('#route-summary');
+  const routeSummary = document.querySelector('#route-tooltip');
   const routeDistance = document.querySelector('#route-distance');
-  const path = document.querySelector('#pin-route-path');
+  const addressInputs = {
+    origin: document.querySelector('#origin-address'),
+    destination: document.querySelector('#destination-address'),
+  };
+
+  function formatPoint(point) {
+    return `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
+  }
 
   function selectPin(type) {
     activePin = type;
@@ -74,58 +84,70 @@ if (pinMap) {
       button.classList.toggle('active', selected);
       button.setAttribute('aria-pressed', String(selected));
     });
-    status.textContent = `เลือก${type === 'origin' ? 'ต้นทาง' : 'ปลายทาง'} แล้วแตะตำแหน่งบนแผนที่`;
+    status.textContent = `เลือก${type === 'origin' ? 'จุดรับของ' : 'จุดส่งของ'} แล้วแตะตำแหน่งจริงบนแผนที่`;
   }
 
   function renderPins() {
     for (const type of ['origin', 'destination']) {
       const point = pins[type];
-      const marker = markers[type];
-      marker.hidden = !point;
       if (point) {
-        marker.style.left = `${point.x}%`;
-        marker.style.top = `${point.y}%`;
-      }
-      const dot = document.querySelector(type === 'origin' ? '#pin-origin-dot' : '#pin-destination-dot');
-      if (point) {
-        dot.setAttribute('cx', String(point.x * 5));
-        dot.setAttribute('cy', String(point.y * 3));
+        const title = `${type === 'origin' ? 'จุดรับของ' : 'จุดส่งของ'}: ${addressInputs[type].value.trim() || formatPoint(point)}`;
+        if (!markerLayers[type]) {
+          markerLayers[type] = L.marker(point, { draggable: true, title, alt: title }).addTo(map);
+          markerLayers[type].on('dragend', (event) => {
+            pins[type] = event.target.getLatLng();
+            renderPins();
+          });
+        } else {
+          markerLayers[type].setLatLng(point);
+          markerLayers[type].options.title = title;
+          markerLayers[type].options.alt = title;
+        }
+        markerLayers[type].bindPopup(`<strong>${type === 'origin' ? 'จุดรับของ' : 'จุดส่งของ'}</strong><br>${formatPoint(point)}`);
+      } else if (markerLayers[type]) {
+        map.removeLayer(markerLayers[type]);
+        markerLayers[type] = null;
       }
     }
 
     if (pins.origin && pins.destination) {
       const a = pins.origin;
       const b = pins.destination;
-      const distance = Math.round(Math.hypot((b.x - a.x) * 1.1, (b.y - a.y) * 1.35) * 0.42 * 10) / 10;
-      path.setAttribute('d', `M ${a.x * 5} ${a.y * 3} Q ${(a.x + b.x) * 2.5} ${Math.min(a.y, b.y) * 3 - 38} ${b.x * 5} ${b.y * 3}`);
-      coordinateReadout.textContent = `ต้นทาง ${a.x.toFixed(1)}%, ${a.y.toFixed(1)}% → ปลายทาง ${b.x.toFixed(1)}%, ${b.y.toFixed(1)}%`;
-      routeSummary.textContent = 'ปักหมุดครบแล้ว · พร้อมวางแผนบิน';
-      routeDistance.textContent = `ประมาณ ${distance} กม.`;
-      status.textContent = 'เส้นทางพร้อมแล้ว เลือกหมุดเพื่อย้ายตำแหน่ง';
+      const distance = map.distance(a, b) / 1000;
+      if (routeLayer) map.removeLayer(routeLayer);
+      routeLayer = L.polyline([a, b], { color: '#537b31', weight: 4, dashArray: '9 8' }).addTo(map);
+      const originName = addressInputs.origin.value.trim() || formatPoint(a);
+      const destinationName = addressInputs.destination.value.trim() || formatPoint(b);
+      coordinateReadout.textContent = `${originName} → ${destinationName}`;
+      routeSummary.textContent = `ระยะเส้นตรง ${distance.toFixed(2)} กม. · เส้นทางบินจริงอาจต่างออกไป`;
+      routeDistance.textContent = `${distance.toFixed(2)} กม.`;
+      status.textContent = 'ปักหมุดครบแล้ว · ลากหมุดเพื่อปรับตำแหน่งได้';
+      map.fitBounds(routeLayer.getBounds().pad(0.2), { maxZoom: 16 });
     } else {
-      path.setAttribute('d', '');
       const point = pins.origin || pins.destination;
-      coordinateReadout.textContent = point ? `${pins.origin ? 'ต้นทาง' : 'ปลายทาง'} ${point.x.toFixed(1)}%, ${point.y.toFixed(1)}%` : 'ยังไม่ได้เลือกตำแหน่ง';
-      routeSummary.textContent = 'ปักหมุดให้ครบเพื่อดูเส้นทาง';
+      if (routeLayer) {
+        map.removeLayer(routeLayer);
+        routeLayer = null;
+      }
+      coordinateReadout.textContent = point ? `${pins.origin ? 'จุดรับ' : 'จุดส่ง'} ${formatPoint(point)}` : 'ยังไม่ได้เลือกตำแหน่ง';
+      routeSummary.textContent = 'ปักหมุดจุดรับและจุดส่งเพื่อดูเส้นทาง';
       routeDistance.textContent = '—';
     }
   }
 
   modeButtons.forEach((button) => button.addEventListener('click', () => selectPin(button.dataset.pin)));
-  pinMap.addEventListener('click', (event) => {
-    if (event.target.closest('.pin-marker')) return;
-    const bounds = pinMap.getBoundingClientRect();
-    pins[activePin] = {
-      x: Math.max(4, Math.min(96, ((event.clientX - bounds.left) / bounds.width) * 100)),
-      y: Math.max(8, Math.min(92, ((event.clientY - bounds.top) / bounds.height) * 100)),
-    };
+  map.on('click', (event) => {
+    pins[activePin] = event.latlng;
     renderPins();
     if (!pins.origin || !pins.destination) selectPin(pins.origin ? 'destination' : 'origin');
   });
+  Object.values(addressInputs).forEach((input) => input.addEventListener('input', renderPins));
   document.querySelector('.pin-clear').addEventListener('click', () => {
     pins.origin = null;
     pins.destination = null;
+    Object.values(addressInputs).forEach((input) => { input.value = ''; });
     renderPins();
     selectPin('origin');
   });
+  window.addEventListener('resize', () => map.invalidateSize());
 }
